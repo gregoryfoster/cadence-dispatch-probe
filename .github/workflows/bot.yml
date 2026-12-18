@@ -1,0 +1,61 @@
+name: bot
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: append a row and push it to the PR branch
+        default: 'yes'
+      action:
+        description: dispatch | approve | cancel | none
+        default: dispatch
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      B: probe/weekly
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: push a row
+        if: inputs.push == 'yes'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin "refs/heads/$B" >/dev/null; then
+            git fetch -q origin "$B" && git checkout -q -B "$B" FETCH_HEAD
+          else
+            git checkout -q -b "$B"
+          fi
+          date -u +%FT%TZ >> rows.txt
+          git add rows.txt && git commit -qm "chore: row $(date -u +%T)"
+          git push -q origin "HEAD:refs/heads/$B"
+          echo "pushed $(git rev-parse HEAD)"
+          if [ -z "$(gh pr list --head "$B" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$B" --title "probe: weekly row" --body "probe for skills#803"
+          fi
+      - name: act
+        run: |
+          HEAD=$(git ls-remote origin "refs/heads/$B" | cut -f1)
+          echo "head $HEAD, action ${{ inputs.action }}"
+          case "${{ inputs.action }}" in
+            dispatch)
+              gh workflow run ci.yml --ref "$B"; echo "dispatch exit $?" ;;
+            approve|cancel)
+              for i in 1 2 3 4 5 6; do
+                IDS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request" --jq '.workflow_runs[] | select(.conclusion=="action_required" or .status=="action_required" or .status=="waiting") | .id')
+                [ -n "$IDS" ] && break; sleep 5
+              done
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD" --jq '.workflow_runs[] | "\(.id) \(.event) \(.status) \(.conclusion)"'
+              for id in $IDS; do
+                ep=${{ inputs.action }}
+                echo "POST runs/$id/$ep:"
+                gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/$ep" -i 2>&1 | head -20 || true
+              done ;;
+            none) ;;
+          esac

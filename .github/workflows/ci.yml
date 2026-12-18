@@ -1,0 +1,20 @@
+name: ci
+on:
+  pull_request:
+  workflow_dispatch:
+# One group for every event, on purpose: the worst case for question 3.
+concurrency:
+  group: ci-shared
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "event=${{ github.event_name }} sha=${{ github.sha }} ref=${{ github.ref }} actor=${{ github.actor }}"
+          sleep 30
+  pr-only:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ran under ${{ github.event_name }}"
