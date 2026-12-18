@@ -6,7 +6,7 @@ on:
         description: append a row and push it to the PR branch
         default: 'yes'
       action:
-        description: dispatch | approve | cancel | none
+        description: dispatch | approve | cancel | delete | delete-dispatch | none
         default: dispatch
 permissions:
   contents: write
@@ -46,7 +46,7 @@ jobs:
           case "${{ inputs.action }}" in
             dispatch)
               gh workflow run ci.yml --ref "$B"; echo "dispatch exit $?" ;;
-            approve|cancel)
+            approve|cancel|delete|delete-dispatch)
               for i in 1 2 3 4 5 6; do
                 IDS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request" --jq '.workflow_runs[] | select(.conclusion=="action_required" or .status=="action_required" or .status=="waiting") | .id')
                 [ -n "$IDS" ] && break; sleep 5
@@ -54,8 +54,11 @@ jobs:
               gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD" --jq '.workflow_runs[] | "\(.id) \(.event) \(.status) \(.conclusion)"'
               for id in $IDS; do
                 ep=${{ inputs.action }}
-                echo "POST runs/$id/$ep:"
-                gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/$ep" -i 2>&1 | head -20 || true
-              done ;;
+                case $ep in
+                  delete|delete-dispatch) echo "DELETE runs/$id:"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" -i 2>&1 | head -5 || true ;;
+                  *) echo "POST runs/$id/$ep:"; gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/$ep" -i 2>&1 | head -20 || true ;;
+                esac
+              done
+              [ "${{ inputs.action }}" != delete-dispatch ] || { gh workflow run ci.yml --ref "$B"; echo "dispatch exit $?"; } ;;
             none) ;;
           esac
