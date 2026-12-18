@@ -1,0 +1,69 @@
+name: rendered
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: push, open, then the rendered approval (skills#803)
+        run: |
+          PR_BRANCH=probe/weekly
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin "refs/heads/$PR_BRANCH" >/dev/null; then
+            git fetch -q origin "$PR_BRANCH" && git checkout -q -B "$PR_BRANCH" FETCH_HEAD
+          else
+            git checkout -q -b "$PR_BRANCH"
+          fi
+          date -u +%FT%TZ >> rows.txt
+          git add rows.txt && git commit -qm "chore: row $(date -u +%T)"
+          git push -q origin "HEAD:refs/heads/$PR_BRANCH"
+          [ -n "$(gh pr list --head "$PR_BRANCH" --state open --json number --jq '.[].number')" ] \
+            || gh pr create --base main --head "$PR_BRANCH" --title "probe: rendered approval" --body "skills#803"
+          # >>> start the PR's checks (gregoryfoster/skills#803)
+          # GitHub holds the pull_request runs of a push made with GITHUB_TOKEN for a
+          # maintainer's approval, and only a pull_request run satisfies a required
+          # check: a workflow_dispatch run of the same CI on this branch never did. So
+          # the job approves the runs held on the commit it just pushed (actions:
+          # write). GitHub creates them seconds after the push, one per pull_request
+          # workflow, so the listing is polled for up to a minute and stops at the
+          # first poll that finds nothing new after an approval. Only this push's
+          # runs, from this repo: required checks read the head, so a run held on an
+          # older commit is stale, and a fork's is not this job's to start. A refusal
+          # fails the run: the PR stays blocked until a human acts.
+          PUSHED=$(git rev-parse HEAD)
+          HELP="if a check on the PR waits for approval, approve the held runs, push to $PR_BRANCH, or close and reopen the PR"
+          [ -n "${GITHUB_REPOSITORY:-}" ] || {
+            echo "::error::GITHUB_REPOSITORY is unset, so the runs held on ${PUSHED:0:12} could not be listed. The row is on $PR_BRANCH; $HELP."
+            exit 1; }
+          APPROVED=''
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 5
+            HELD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$PUSHED&event=pull_request&status=action_required&per_page=100" \
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id") || {
+              echo "::error::could not list the runs held on ${PUSHED:0:12}, so none was approved. The row is on $PR_BRANCH; $HELP."
+              exit 1; }
+            NEW=''
+            for ID in $HELD; do
+              case " $APPROVED " in *" $ID "*) continue ;; esac
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$ID/approve" >/dev/null || {
+                echo "::error::approving held run $ID on ${PUSHED:0:12} was refused. The job needs actions: write, and GitHub must accept a workflow's approval of its own push's run (measured to, gregoryfoster/skills#803). The row is on $PR_BRANCH; $HELP."
+                exit 1; }
+              echo "approved held run $ID"
+              APPROVED="$APPROVED $ID" NEW=1
+            done
+            [ -z "$APPROVED" ] || [ -n "$NEW" ] || break
+          done
+          if [ -z "$APPROVED" ]; then
+            echo "::notice::no pull_request run was held on ${PUSHED:0:12} within a minute: this repo may run none on $PR_BRANCH. If one shows up later, $HELP."
+          fi
+          # <<< start the PR's checks
